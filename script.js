@@ -120,6 +120,35 @@ function computePhilHealthContribution(monthlyIncome) {
   return incomeBase * 0.025;
 }
 
+function calculatePayrollDeductions(monthlyIncome) {
+  const income = Math.max(0, Number(monthlyIncome) || 0);
+  if (income === 0) return { tax: 0, sss: 0, pagibig: 0, philhealth: 0 };
+
+  return {
+    tax: computePhilippineTax(income * 12) / 12,
+    sss: computeSSSContribution(income),
+    pagibig: computePagibigContribution(income),
+    philhealth: computePhilHealthContribution(income)
+  };
+}
+
+function getEmployeePayrollTotals(monthEntries) {
+  const employeeIncomes = new Map();
+  monthEntries.forEach(entry => {
+    const name = String(entry.employee || 'Unassigned').trim().toLocaleLowerCase();
+    employeeIncomes.set(name, (employeeIncomes.get(name) || 0) + Number(entry.income || 0));
+  });
+
+  return [...employeeIncomes.values()].reduce((totals, income) => {
+    const deductions = calculatePayrollDeductions(income);
+    totals.tax += deductions.tax;
+    totals.sss += deductions.sss;
+    totals.pagibig += deductions.pagibig;
+    totals.philhealth += deductions.philhealth;
+    return totals;
+  }, { tax: 0, sss: 0, pagibig: 0, philhealth: 0 });
+}
+
 function getVatDetails(unitPrice, quantity, vatType) {
   const subtotal = Number(unitPrice || 0) * Number(quantity || 0);
   const isVat = vatType === 'vat';
@@ -375,14 +404,9 @@ function getMonthlyTotals(month) {
   const expense = monthEntries.reduce((s, e) => s + (e.expense || 0), 0);
   const savings = income - expense;
 
-  const taxable = monthEntries.length > 0 ? Math.max(0, income * 12) : 0;
-  const tax = monthEntries.length > 0 ? computePhilippineTax(taxable) / 12 : 0;
-  const sss = monthEntries.length > 0 ? computeSSSContribution(income) : 0;
-  const pagibig = monthEntries.length > 0 ? computePagibigContribution(income) : 0;
-  const philhealth = monthEntries.length > 0 ? computePhilHealthContribution(income) : 0;
-
-  const rawNet = savings - tax - sss - pagibig - philhealth;
-  const net = monthEntries.length > 0 ? Math.max(0, rawNet) : 0;
+  const deductions = getEmployeePayrollTotals(monthEntries);
+  const { tax, sss, pagibig, philhealth } = deductions;
+  const net = savings - tax - sss - pagibig - philhealth;
 
   return { income, expense, savings, tax, sss, pagibig, philhealth, net, monthEntries };
 }
@@ -395,6 +419,10 @@ function renderDashboardStats() {
   set('stat-expense', totals.expense);
   set('stat-savings', totals.savings);
   set('stat-net', totals.net);
+  set('stat-tax', totals.tax);
+  set('stat-sss', totals.sss);
+  set('stat-pagibig', totals.pagibig);
+  set('stat-philhealth', totals.philhealth);
   set('current-month-income', totals.income);
   set('current-month-expense', totals.expense);
   set('current-month-net', totals.net);
@@ -455,6 +483,7 @@ function renderCategoryBreakdown() {
   const employeeCards = employeeRecords.length
     ? employeeRecords.map(group => {
       const employeeIncome = group.entries.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
+      const employeeDeductions = calculatePayrollDeductions(employeeIncome);
       const statusCards = statuses.map(status => {
         const entryCount = group.entries.filter(entry => entry.status === status).length;
         const trackerCount = group.attendance.filter(record => record.status === status).length;
@@ -466,7 +495,8 @@ function renderCategoryBreakdown() {
           <p class="font-semibold text-gray-800 truncate">${group.name}</p>
           <p class="text-xs font-semibold text-green-600">${Money.format(employeeIncome)}</p>
         </div>
-        <p class="text-[10px] text-gray-400 mb-1">Daily Entry income</p>
+        <p class="text-[10px] text-gray-400 mb-1">Monthly entry income</p>
+        <p class="text-[10px] text-gray-600 mb-1">Tax ${Money.format(employeeDeductions.tax)} · SSS ${Money.format(employeeDeductions.sss)} · Pag-IBIG ${Money.format(employeeDeductions.pagibig)} · PhilHealth ${Money.format(employeeDeductions.philhealth)}</p>
         <div class="leading-5">${statusCards}</div>
       </div>`;
     }).join('')
@@ -822,6 +852,44 @@ function renderChart() {
   });
 }
 
+function renderCalculationReference() {
+  const container = document.getElementById('calculation-reference');
+  if (!container) return;
+
+  const totals = getMonthlyTotals(selectedMonth);
+  const accounting = syncAllData()?.accounting || getEmptyStore().accounting;
+  const vatRecords = [
+    ...(accounting.invoices || []),
+    ...(accounting.sales || []),
+    ...(accounting.purchases || []),
+    ...(accounting.expenses || []),
+    ...(accounting.loans || [])
+  ];
+  const recordedVat = vatRecords.reduce((sum, item) => sum + Number(item.vatAmount || 0), 0);
+  const totalTax = computePhilippineTax(totals.income * 12);
+
+  container.innerHTML = `
+    <h4 class="font-semibold text-gray-800 mb-3">Calculation reference</h4>
+    <p class="text-xs text-gray-500 mb-3">Payroll figures use each employee’s combined entries for ${MONTHS[selectedMonth]}. These are estimates based on the formulas currently in the app.</p>
+    <div class="grid md:grid-cols-2 gap-3">
+      <div class="bg-gray-50 rounded-xl p-4 text-sm space-y-2">
+        <p class="font-semibold text-gray-700">Payroll deductions for ${MONTHS[selectedMonth]}</p>
+        <p>Withholding tax: annualized employee income is assessed using the progressive annual tax brackets, then divided by 12. Combined current-month deduction: <strong>${Money.format(totals.tax)}</strong>.</p>
+        <p>SSS: 4.5% of monthly salary credit, capped at ₱35,000, with a ₱4,000 minimum base. Total: <strong>${Money.format(totals.sss)}</strong>.</p>
+        <p>Pag-IBIG: 2% of income up to ₱10,000, with a ₱100 minimum. Total: <strong>${Money.format(totals.pagibig)}</strong>.</p>
+        <p>PhilHealth: 2.5% of the income base, subject to ₱10,000 minimum and ₱100,000 maximum. Total: <strong>${Money.format(totals.philhealth)}</strong>.</p>
+      </div>
+      <div class="bg-gray-50 rounded-xl p-4 text-sm space-y-2">
+        <p class="font-semibold text-gray-700">Accounting tax calculations</p>
+        <p>VAT rate: <strong>${(VAT_RATE * 100).toFixed(0)}%</strong>. VAT entries calculate VAT as subtotal × rate, then add it to the subtotal.</p>
+        <p>VAT recorded across accounting entries: <strong>${Money.format(recordedVat)}</strong>.</p>
+        <p>Annualized payroll income for all recorded entries: <strong>${Money.format(totals.income * 12)}</strong>; estimated annual withholding tax: <strong>${Money.format(totalTax)}</strong>.</p>
+        <p class="text-xs text-gray-500">Contribution rates and tax brackets are informational estimates and may need updating to match current government rules and employee-specific settings.</p>
+      </div>
+    </div>
+  `;
+}
+
 function renderAccounting() {
   if (!currentUser) return;
   const store = syncAllData();
@@ -881,6 +949,7 @@ function renderCurrentView() {
   renderMonthlyEntries();
   renderAttendance();
   renderAccounting();
+  renderCalculationReference();
 }
 
 window.addEventListener('DOMContentLoaded', initApp);
