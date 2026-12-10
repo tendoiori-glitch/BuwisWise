@@ -122,7 +122,7 @@
 
             <div id="month-selector" class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-12 gap-2 mb-4"></div>
 
-            <div class="hidden grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+            <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 mb-4">
               <div class="stat-card bg-green-50 rounded-xl p-4">
                 <p class="text-xs text-gray-500">Total Income</p>
                 <p id="stat-income" class="text-lg font-bold text-green-600">₱0.00</p>
@@ -142,6 +142,22 @@
               <div class="stat-card bg-gray-50 rounded-xl p-4">
                 <p class="text-xs text-gray-500">Net</p>
                 <p id="stat-net" class="text-lg font-bold text-gray-700">₱0.00</p>
+              </div>
+              <div class="stat-card bg-orange-50 rounded-xl p-4">
+                <p class="text-xs text-gray-500">Income Tax</p>
+                <p id="stat-tax" class="text-lg font-bold text-orange-600">₱0.00</p>
+              </div>
+              <div class="stat-card bg-indigo-50 rounded-xl p-4">
+                <p class="text-xs text-gray-500">SSS</p>
+                <p id="stat-sss" class="text-lg font-bold text-indigo-600">₱0.00</p>
+              </div>
+              <div class="stat-card bg-purple-50 rounded-xl p-4">
+                <p class="text-xs text-gray-500">Pag-IBIG</p>
+                <p id="stat-pagibig" class="text-lg font-bold text-purple-600">₱0.00</p>
+              </div>
+              <div class="stat-card bg-cyan-50 rounded-xl p-4">
+                <p class="text-xs text-gray-500">PhilHealth</p>
+                <p id="stat-philhealth" class="text-lg font-bold text-cyan-600">₱0.00</p>
               </div>
             </div>
 
@@ -206,8 +222,9 @@
                 <option value="Leave">Leave</option>
                 <option value="Half Day">Half Day</option>
               </select>
-              <input id="entry-income" type="number" min="0" step="0.01" value="0" class="w-full px-3 py-2 rounded-lg border" placeholder="Income">
+              <input id="entry-income" type="number" min="0" step="0.01" value="0" class="w-full px-3 py-2 rounded-lg border" placeholder="Daily gross income">
               <input id="entry-note" type="text" class="w-full px-3 py-2 rounded-lg border md:col-span-2" placeholder="Note (optional)">
+              <div id="payroll-deduction-preview" class="md:col-span-2 lg:col-span-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2" aria-live="polite"></div>
               <button type="submit" class="btn-primary w-full py-2 rounded-lg text-white text-sm md:col-span-3">Save Entry</button>
             </form>
           </div>
@@ -248,7 +265,14 @@
           </div>
 
           <div class="bg-white rounded-2xl shadow-sm p-4">
-            <h3 class="font-bold text-lg text-gray-800 mb-4">Monthly Entries</h3>
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+              <div>
+                <h3 class="font-bold text-lg text-gray-800">Monthly Entries</h3>
+                <p class="text-xs text-gray-500">Records grouped by employee and sorted by day</p>
+              </div>
+              <input id="monthly-entry-search" type="search" class="w-full sm:w-64 px-3 py-2 rounded-lg border" placeholder="Search employee or note" aria-label="Search monthly entries">
+            </div>
+            <div id="monthly-entry-summary" class="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4"></div>
             <div class="overflow-auto">
               <table class="min-w-full text-sm">
                 <thead>
@@ -256,7 +280,9 @@
                     <th class="text-left px-4 py-2">Date</th>
                     <th class="text-left px-4 py-2">Employee</th>
                     <th class="text-left px-4 py-2">Status</th>
-                    <th class="text-right px-4 py-2">Income</th>
+                    <th class="text-right px-4 py-2">Gross Income</th>
+                    <th class="text-right px-4 py-2">Deductions</th>
+                    <th class="text-right px-4 py-2">Take-home</th>
                     <th class="text-left px-4 py-2">Note</th>
                     <th class="text-right px-4 py-2">Action</th>
                   </tr>
@@ -414,10 +440,38 @@
         <div id="view-settings" class="hidden animate-fade">
           <div class="bg-white rounded-2xl shadow-sm p-4">
             <h3 class="font-bold text-lg text-gray-800 mb-4">Settings</h3>
-            <form id="settings-form" class="space-y-4">
+            <form id="settings-form" class="space-y-6">
               <div>
-                <label class="block text-sm font-medium text-gray-700 mb-1">Monthly Budget</label>
+                <h4 class="font-semibold text-gray-700 mb-3">Budget</h4>
+                <label class="block text-sm font-medium text-gray-700 mb-1" for="setting-budget">Monthly Budget</label>
                 <input id="setting-budget" type="number" min="0" step="0.01" value="0" class="w-full px-3 py-2 rounded-lg border" placeholder="Set monthly budget">
+              </div>
+              <div>
+                <h4 class="font-semibold text-gray-700 mb-1">Payroll & Tax Computations</h4>
+                <p class="text-xs text-gray-500 mb-3">Daily entry deductions are estimated using the paid-days-per-month setting. Tax uses annualized income and the configured progressive rates.</p>
+                <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <label class="text-sm text-gray-700">Paid days per month<input id="setting-paid-days" type="number" min="1" step="1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Annual tax exemption (₱)<input id="setting-tax-exemption" type="number" min="0" step="1000" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Tax rate up to ₱400,000 (%)<input id="setting-tax-rate-1" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Tax rate ₱400,001–₱800,000 (%)<input id="setting-tax-rate-2" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Tax rate ₱800,001–₱2,000,000 (%)<input id="setting-tax-rate-3" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Tax rate ₱2,000,001–₱8,000,000 (%)<input id="setting-tax-rate-4" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Tax rate over ₱8,000,000 (%)<input id="setting-tax-rate-5" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">SSS contribution (%)<input id="setting-sss-rate" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">SSS minimum salary base (₱)<input id="setting-sss-min" type="number" min="0" step="100" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">SSS maximum salary base (₱)<input id="setting-sss-max" type="number" min="0" step="100" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Pag-IBIG contribution (%)<input id="setting-pagibig-rate" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Pag-IBIG salary cap (₱)<input id="setting-pagibig-cap" type="number" min="0" step="100" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">Pag-IBIG minimum contribution (₱)<input id="setting-pagibig-min" type="number" min="0" step="10" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">PhilHealth contribution (%)<input id="setting-philhealth-rate" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">PhilHealth minimum salary base (₱)<input id="setting-philhealth-min" type="number" min="0" step="100" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                  <label class="text-sm text-gray-700">PhilHealth maximum salary base (₱)<input id="setting-philhealth-max" type="number" min="0" step="100" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
+                </div>
+              </div>
+              <div>
+                <h4 class="font-semibold text-gray-700 mb-3">VAT</h4>
+                <label class="block text-sm font-medium text-gray-700 mb-1" for="setting-vat-rate">VAT rate (%)</label>
+                <input id="setting-vat-rate" type="number" min="0" step="0.1" class="w-full px-3 py-2 rounded-lg border">
               </div>
               <button type="submit" class="btn-primary px-4 py-2 rounded-lg text-white">Save Settings</button>
             </form>

@@ -12,7 +12,21 @@ const defaultConfig = {
   welcome_message: 'From petsa depeligro to my Ipon hero 🇵🇭'
 };
 
-const VAT_RATE = 0.12;
+const DEFAULT_COMPUTATIONS = {
+  paidDays: 26,
+  taxExemption: 250000,
+  taxRates: [20, 25, 30, 32, 35],
+  sssRate: 4.5,
+  sssMin: 4000,
+  sssMax: 35000,
+  pagibigRate: 2,
+  pagibigCap: 10000,
+  pagibigMin: 100,
+  philhealthRate: 2.5,
+  philhealthMin: 10000,
+  philhealthMax: 100000,
+  vatRate: 12
+};
 
 const Money = {
   format(amount) {
@@ -50,7 +64,7 @@ function getEmptyStore() {
     user: null,
     entries: [],
     attendance: [],
-    settings: { budget: 0 },
+    settings: { budget: 0, ...DEFAULT_COMPUTATIONS },
     accounting: { invoices: [], sales: [], purchases: [], expenses: [], loans: [], journal: [] }
   };
 }
@@ -96,34 +110,56 @@ function getPhilippinesToday() {
   return { year: d.year, monthIndex: d.month - 1, day: d.day };
 }
 
-function computePhilippineTax(annualTaxableIncome) {
-  if (annualTaxableIncome <= 250000) return 0;
-  if (annualTaxableIncome <= 400000) return (annualTaxableIncome - 250000) * 0.20;
-  if (annualTaxableIncome <= 800000) return 30000 + (annualTaxableIncome - 400000) * 0.25;
-  if (annualTaxableIncome <= 2000000) return 130000 + (annualTaxableIncome - 800000) * 0.30;
-  if (annualTaxableIncome <= 8000000) return 490000 + (annualTaxableIncome - 2000000) * 0.32;
-  return 2410000 + (annualTaxableIncome - 8000000) * 0.35;
+function getComputationSettings() {
+  return { ...DEFAULT_COMPUTATIONS, ...(syncAllData()?.settings || {}) };
 }
 
-function computeSSSContribution(monthlyIncome) {
-  const msc = Math.min(Math.max(monthlyIncome, 4000), 35000);
-  return msc * 0.045;
+function computePhilippineTax(annualTaxableIncome, settings = DEFAULT_COMPUTATIONS) {
+  const thresholds = [400000, 800000, 2000000, 8000000];
+  const rates = (settings.taxRates || DEFAULT_COMPUTATIONS.taxRates).map(rate => Number(rate) / 100);
+  let lower = Number(settings.taxExemption);
+  let tax = 0;
+  for (let i = 0; i < thresholds.length; i++) {
+    const taxableInBand = Math.max(0, Math.min(annualTaxableIncome, thresholds[i]) - lower);
+    tax += taxableInBand * rates[i];
+    lower = thresholds[i];
+    if (annualTaxableIncome <= thresholds[i]) return tax;
+  }
+  return tax + Math.max(0, annualTaxableIncome - lower) * rates[4];
 }
 
-function computePagibigContribution(monthlyIncome) {
-  const incomeBase = Math.min(monthlyIncome, 10000);
-  return Math.max(incomeBase * 0.02, 100);
+function computeSSSContribution(monthlyIncome, settings = DEFAULT_COMPUTATIONS) {
+  const msc = Math.min(Math.max(monthlyIncome, Number(settings.sssMin)), Number(settings.sssMax));
+  return msc * Number(settings.sssRate) / 100;
 }
 
-function computePhilHealthContribution(monthlyIncome) {
-  const incomeBase = Math.min(Math.max(monthlyIncome, 10000), 100000);
-  return incomeBase * 0.025;
+function computePagibigContribution(monthlyIncome, settings = DEFAULT_COMPUTATIONS) {
+  const incomeBase = Math.min(monthlyIncome, Number(settings.pagibigCap));
+  return Math.max(incomeBase * Number(settings.pagibigRate) / 100, Number(settings.pagibigMin));
 }
 
-function getVatDetails(unitPrice, quantity, vatType) {
+function computePhilHealthContribution(monthlyIncome, settings = DEFAULT_COMPUTATIONS) {
+  const incomeBase = Math.min(Math.max(monthlyIncome, Number(settings.philhealthMin)), Number(settings.philhealthMax));
+  return incomeBase * Number(settings.philhealthRate) / 100;
+}
+
+function computePayrollDeductions(dailyIncome, settings = getComputationSettings()) {
+  const grossIncome = Math.max(0, Number(dailyIncome) || 0);
+  if (grossIncome === 0) return { tax: 0, sss: 0, pagibig: 0, philhealth: 0, totalDeductions: 0, net: 0 };
+  const paidDays = Math.max(1, Number(settings.paidDays) || DEFAULT_COMPUTATIONS.paidDays);
+  const monthlyIncome = grossIncome * paidDays;
+  const tax = computePhilippineTax(monthlyIncome * 12, settings) / 12 / paidDays;
+  const sss = computeSSSContribution(monthlyIncome, settings) / paidDays;
+  const pagibig = computePagibigContribution(monthlyIncome, settings) / paidDays;
+  const philhealth = computePhilHealthContribution(monthlyIncome, settings) / paidDays;
+  const totalDeductions = tax + sss + pagibig + philhealth;
+  return { tax, sss, pagibig, philhealth, totalDeductions, net: Math.max(0, grossIncome - totalDeductions) };
+}
+
+function getVatDetails(unitPrice, quantity, vatType, settings = getComputationSettings()) {
   const subtotal = Number(unitPrice || 0) * Number(quantity || 0);
   const isVat = vatType === 'vat';
-  const vatAmount = isVat ? subtotal * VAT_RATE : 0;
+  const vatAmount = isVat ? subtotal * Number(settings.vatRate) / 100 : 0;
   const total = subtotal + vatAmount;
   return { subtotal, vatAmount, total, vatType: isVat ? 'VAT' : 'Non-VAT' };
 }
@@ -174,6 +210,10 @@ function bindEvents() {
   if (entryForm) entryForm.addEventListener('submit', handleAddEntry);
   if (attendanceForm) attendanceForm.addEventListener('submit', handleAddAttendance);
   if (settingsForm) settingsForm.addEventListener('submit', handleSaveSettings);
+  const incomeInput = document.getElementById('entry-income');
+  if (incomeInput) incomeInput.addEventListener('input', renderPayrollDeductionPreview);
+  const monthlyEntrySearch = document.getElementById('monthly-entry-search');
+  if (monthlyEntrySearch) monthlyEntrySearch.addEventListener('input', renderMonthlyEntries);
 
   if (invoiceForm) invoiceForm.addEventListener('submit', (e) => handleAccountingSubmit(e, 'invoices', 'invoice'));
   if (salesForm) salesForm.addEventListener('submit', (e) => handleAccountingSubmit(e, 'sales', 'sale'));
@@ -370,20 +410,24 @@ function getMonthlyTotals(month) {
   const store = syncAllData();
   const entries = store ? store.entries : [];
   const monthEntries = entries.filter(e => e.month === month);
-
   const income = monthEntries.reduce((s, e) => s + (e.income || 0), 0);
   const expense = monthEntries.reduce((s, e) => s + (e.expense || 0), 0);
   const savings = income - expense;
-
-  const taxable = monthEntries.length > 0 ? Math.max(0, income * 12) : 0;
-  const tax = monthEntries.length > 0 ? computePhilippineTax(taxable) / 12 : 0;
-  const sss = monthEntries.length > 0 ? computeSSSContribution(income) : 0;
-  const pagibig = monthEntries.length > 0 ? computePagibigContribution(income) : 0;
-  const philhealth = monthEntries.length > 0 ? computePhilHealthContribution(income) : 0;
-
-  const rawNet = savings - tax - sss - pagibig - philhealth;
-  const net = monthEntries.length > 0 ? Math.max(0, rawNet) : 0;
-
+  const settings = getComputationSettings();
+  const hasSavedDeductions = monthEntries.some(e => e.deductions);
+  const deductionTotals = hasSavedDeductions
+    ? ['tax', 'sss', 'pagibig', 'philhealth'].reduce((totals, key) => {
+      totals[key] = monthEntries.reduce((sum, entry) => sum + Number(entry.deductions?.[key] || 0), 0);
+      return totals;
+    }, {})
+    : {
+      tax: monthEntries.length ? computePhilippineTax(Math.max(0, income * 12), settings) / 12 : 0,
+      sss: monthEntries.length ? computeSSSContribution(income, settings) : 0,
+      pagibig: monthEntries.length ? computePagibigContribution(income, settings) : 0,
+      philhealth: monthEntries.length ? computePhilHealthContribution(income, settings) : 0
+    };
+  const { tax, sss, pagibig, philhealth } = deductionTotals;
+  const net = Math.max(0, savings - tax - sss - pagibig - philhealth);
   return { income, expense, savings, tax, sss, pagibig, philhealth, net, monthEntries };
 }
 
@@ -395,6 +439,10 @@ function renderDashboardStats() {
   set('stat-expense', totals.expense);
   set('stat-savings', totals.savings);
   set('stat-net', totals.net);
+  set('stat-tax', totals.tax);
+  set('stat-sss', totals.sss);
+  set('stat-pagibig', totals.pagibig);
+  set('stat-philhealth', totals.philhealth);
   set('current-month-income', totals.income);
   set('current-month-expense', totals.expense);
   set('current-month-net', totals.net);
@@ -408,6 +456,8 @@ function renderDashboardStats() {
   const budget = store?.settings?.budget || 0;
   const budgetEl = document.getElementById('stat-budget');
   if (budgetEl) budgetEl.textContent = budget > 0 ? Money.format(budget) : 'Not set';
+  renderPayrollDeductionPreview();
+  renderPayrollDeductionPreview();
 }
 
 function renderCurrentMonthOverview() {
@@ -540,6 +590,22 @@ function renderAttendance() {
   `).join('') : '<tr><td colspan="5" class="px-4 py-6 text-center text-gray-500">No attendance records yet</td></tr>';
 }
 
+function renderPayrollDeductionPreview() {
+  const container = document.getElementById('payroll-deduction-preview');
+  if (!container) return;
+  const income = parseFloat(document.getElementById('entry-income')?.value || 0) || 0;
+  const deductions = computePayrollDeductions(income);
+  const rows = [
+    ['Income tax', deductions.tax],
+    ['SSS', deductions.sss],
+    ['Pag-IBIG', deductions.pagibig],
+    ['PhilHealth', deductions.philhealth],
+    ['Total deductions', deductions.totalDeductions],
+    ['Estimated take-home', deductions.net]
+  ];
+  container.innerHTML = rows.map(([label, amount]) => `<div class="bg-gray-50 rounded-lg p-2"><p class="text-xs text-gray-500">${label}</p><p class="text-sm font-semibold text-gray-800">${Money.format(amount)}</p></div>`).join('');
+}
+
 function handleAddEntry(e) {
   e.preventDefault();
   if (!currentUser) return;
@@ -551,6 +617,8 @@ function handleAddEntry(e) {
   const note = document.getElementById('entry-note')?.value.trim() || '';
   if (!employee) return;
 
+  const grossIncome = isNaN(income) ? 0 : income;
+  const deductions = computePayrollDeductions(grossIncome);
   const store = getUserStore(currentUser);
   store.entries.push({
     id: uid(),
@@ -558,7 +626,8 @@ function handleAddEntry(e) {
     day,
     employee,
     status,
-    income: isNaN(income) ? 0 : income,
+    income: grossIncome,
+    deductions,
     expense: 0,
     category: '',
     note,
@@ -568,6 +637,7 @@ function handleAddEntry(e) {
   saveUserStore(currentUser, store);
   e.target.reset();
   initDaySelector();
+  renderPayrollDeductionPreview();
   renderCurrentView();
 }
 
@@ -576,20 +646,63 @@ function renderMonthlyEntries() {
   if (!container) return;
 
   const store = syncAllData();
-  const entries = (store?.entries || []).filter(e => e.month === selectedMonth).sort((a, b) => (a.day || 0) - (b.day || 0));
+  const monthEntries = (store?.entries || []).filter(entry => entry.month === selectedMonth);
+  const search = (document.getElementById('monthly-entry-search')?.value || '').trim().toLocaleLowerCase();
+  const entries = monthEntries.filter(entry =>
+    !search || `${entry.employee || ''} ${entry.note || ''}`.toLocaleLowerCase().includes(search)
+  );
+  const summary = document.getElementById('monthly-entry-summary');
+  if (summary) {
+    const gross = entries.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
+    const deductions = entries.reduce((sum, entry) => sum + Number(entry.deductions?.totalDeductions || 0), 0);
+    const takeHome = entries.reduce((sum, entry) => sum + Number(entry.deductions?.net ?? entry.income ?? 0), 0);
+    const employees = new Set(entries.map(entry => String(entry.employee || '').trim().toLocaleLowerCase()).filter(Boolean)).size;
+    summary.innerHTML = [
+      ['Records', entries.length, 'text-gray-800'],
+      ['Employees', employees, 'text-blue-600'],
+      ['Gross income', Money.format(gross), 'text-green-600'],
+      ['Deductions', Money.format(deductions), 'text-red-600']
+    ].map(([label, value, color]) => `<div class="bg-gray-50 rounded-lg p-3"><p class="text-xs text-gray-500">${label}</p><p class="font-bold ${color}">${value}</p></div>`).join('');
+  }
+
+  const grouped = new Map();
+  entries.forEach(entry => {
+    const employee = String(entry.employee || 'Unnamed employee');
+    if (!grouped.has(employee)) grouped.set(employee, []);
+    grouped.get(employee).push(entry);
+  });
+  const employeeGroups = [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 
   container.innerHTML = entries.length
-    ? entries.map(entry => `
-      <tr class="border-b">
-        <td class="px-4 py-2">${MONTHS[entry.month]} ${entry.day || ''}</td>
-        <td class="px-4 py-2 font-medium">${entry.employee || '-'}</td>
-        <td class="px-4 py-2 font-semibold ${entry.status === 'Present' ? 'text-green-600' : entry.status === 'Late' ? 'text-amber-600' : entry.status === 'Absent' ? 'text-red-600' : entry.status === 'Leave' ? 'text-blue-600' : 'text-purple-600'}">${entry.status || '-'}</td>
-        <td class="px-4 py-2 text-right">${Money.format(entry.income || 0)}</td>
-        <td class="px-4 py-2">${entry.note || '-'}</td>
-        <td class="px-4 py-2 text-right"><button type="button" onclick="deleteEntry('${entry.id}')" class="text-red-500 text-xs font-medium">Delete</button></td>
-      </tr>
-    `).join('')
-    : '<tr><td colspan="6" class="px-4 py-6 text-center text-gray-500">No entries yet</td></tr>';
+    ? employeeGroups.map(([employee, records]) => {
+      records.sort((a, b) => (a.day || 0) - (b.day || 0));
+      const gross = records.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
+      const deductions = records.reduce((sum, entry) => sum + Number(entry.deductions?.totalDeductions || 0), 0);
+      const takeHome = records.reduce((sum, entry) => sum + Number(entry.deductions?.net ?? entry.income ?? 0), 0);
+      return `
+        <tr class="bg-green-50 border-b-2 border-green-100">
+          <td colspan="8" class="px-4 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-bold text-gray-800">${employee}</span>
+              <span class="text-xs text-gray-600">${records.length} ${records.length === 1 ? 'entry' : 'entries'} · Gross ${Money.format(gross)} · Deductions ${Money.format(deductions)} · Take-home ${Money.format(takeHome)}</span>
+            </div>
+          </td>
+        </tr>
+        ${records.map(entry => `
+          <tr class="border-b hover:bg-gray-50">
+            <td class="px-4 py-2 whitespace-nowrap">${MONTHS[entry.month]} ${entry.day || ''}</td>
+            <td class="px-4 py-2 font-medium">${entry.employee || '-'}</td>
+            <td class="px-4 py-2 font-semibold ${entry.status === 'Present' ? 'text-green-600' : entry.status === 'Late' ? 'text-amber-600' : entry.status === 'Absent' ? 'text-red-600' : entry.status === 'Leave' ? 'text-blue-600' : 'text-purple-600'}">${entry.status || '-'}</td>
+            <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(entry.income || 0)}</td>
+            <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(entry.deductions?.totalDeductions || 0)}<div class="text-xs text-gray-500">Tax ${Money.format(entry.deductions?.tax || 0)} · SSS ${Money.format(entry.deductions?.sss || 0)} · Pag-IBIG ${Money.format(entry.deductions?.pagibig || 0)} · PhilHealth ${Money.format(entry.deductions?.philhealth || 0)}</div></td>
+            <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(entry.deductions?.net ?? entry.income ?? 0)}</td>
+            <td class="px-4 py-2">${entry.note || '-'}</td>
+            <td class="px-4 py-2 text-right"><button type="button" onclick="deleteEntry('${entry.id}')" class="text-red-500 text-xs font-medium">Delete</button></td>
+          </tr>
+        `).join('')}
+      `;
+    }).join('')
+    : `<tr><td colspan="8" class="px-4 py-6 text-center text-gray-500">${monthEntries.length ? 'No entries match your search.' : 'No entries yet for this month.'}</td></tr>`;
 }
 
 function deleteEntry(id) {
@@ -603,10 +716,26 @@ function deleteEntry(id) {
 function handleSaveSettings(e) {
   e.preventDefault();
   if (!currentUser) return;
-  const budget = parseFloat(document.getElementById('setting-budget')?.value || 0);
   const store = getUserStore(currentUser);
   store.settings = store.settings || {};
-  store.settings.budget = isNaN(budget) ? 0 : budget;
+  const readSetting = (id, fallback) => {
+    const value = parseFloat(document.getElementById(id)?.value);
+    return Number.isFinite(value) && value >= 0 ? value : fallback;
+  };
+  store.settings.budget = readSetting('setting-budget', 0);
+  store.settings.paidDays = Math.max(1, readSetting('setting-paid-days', DEFAULT_COMPUTATIONS.paidDays));
+  store.settings.taxExemption = readSetting('setting-tax-exemption', DEFAULT_COMPUTATIONS.taxExemption);
+  store.settings.taxRates = [1, 2, 3, 4, 5].map(i => readSetting(`setting-tax-rate-${i}`, DEFAULT_COMPUTATIONS.taxRates[i - 1]));
+  store.settings.sssRate = readSetting('setting-sss-rate', DEFAULT_COMPUTATIONS.sssRate);
+  store.settings.sssMin = readSetting('setting-sss-min', DEFAULT_COMPUTATIONS.sssMin);
+  store.settings.sssMax = readSetting('setting-sss-max', DEFAULT_COMPUTATIONS.sssMax);
+  store.settings.pagibigRate = readSetting('setting-pagibig-rate', DEFAULT_COMPUTATIONS.pagibigRate);
+  store.settings.pagibigCap = readSetting('setting-pagibig-cap', DEFAULT_COMPUTATIONS.pagibigCap);
+  store.settings.pagibigMin = readSetting('setting-pagibig-min', DEFAULT_COMPUTATIONS.pagibigMin);
+  store.settings.philhealthRate = readSetting('setting-philhealth-rate', DEFAULT_COMPUTATIONS.philhealthRate);
+  store.settings.philhealthMin = readSetting('setting-philhealth-min', DEFAULT_COMPUTATIONS.philhealthMin);
+  store.settings.philhealthMax = readSetting('setting-philhealth-max', DEFAULT_COMPUTATIONS.philhealthMax);
+  store.settings.vatRate = readSetting('setting-vat-rate', DEFAULT_COMPUTATIONS.vatRate);
   saveUserStore(currentUser, store);
   renderCurrentView();
 }
@@ -633,7 +762,7 @@ function handleAccountingSubmit(e, collectionKey, type) {
   if (!currentUser) return;
 
   const data = readAccountingForm(type);
-  const totals = getVatDetails(data.unitPrice, data.quantity, data.vatType);
+  const totals = getVatDetails(data.unitPrice, data.quantity, data.vatType, getComputationSettings());
   const store = getUserStore(currentUser);
 
   const entry = {
@@ -822,6 +951,64 @@ function renderChart() {
   });
 }
 
+function renderSettings() {
+  if (!currentUser) return;
+  const settings = getComputationSettings();
+  const fields = {
+    'setting-budget': settings.budget,
+    'setting-paid-days': settings.paidDays,
+    'setting-tax-exemption': settings.taxExemption,
+    'setting-tax-rate-1': settings.taxRates[0],
+    'setting-tax-rate-2': settings.taxRates[1],
+    'setting-tax-rate-3': settings.taxRates[2],
+    'setting-tax-rate-4': settings.taxRates[3],
+    'setting-tax-rate-5': settings.taxRates[4],
+    'setting-sss-rate': settings.sssRate,
+    'setting-sss-min': settings.sssMin,
+    'setting-sss-max': settings.sssMax,
+    'setting-pagibig-rate': settings.pagibigRate,
+    'setting-pagibig-cap': settings.pagibigCap,
+    'setting-pagibig-min': settings.pagibigMin,
+    'setting-philhealth-rate': settings.philhealthRate,
+    'setting-philhealth-min': settings.philhealthMin,
+    'setting-philhealth-max': settings.philhealthMax,
+    'setting-vat-rate': settings.vatRate
+  };
+  Object.entries(fields).forEach(([id, value]) => {
+    const input = document.getElementById(id);
+    if (input && document.activeElement !== input) input.value = value;
+  });
+}
+
+function renderSettings() {
+  if (!currentUser) return;
+  const settings = getComputationSettings();
+  const fields = {
+    'setting-budget': settings.budget,
+    'setting-paid-days': settings.paidDays,
+    'setting-tax-exemption': settings.taxExemption,
+    'setting-tax-rate-1': settings.taxRates[0],
+    'setting-tax-rate-2': settings.taxRates[1],
+    'setting-tax-rate-3': settings.taxRates[2],
+    'setting-tax-rate-4': settings.taxRates[3],
+    'setting-tax-rate-5': settings.taxRates[4],
+    'setting-sss-rate': settings.sssRate,
+    'setting-sss-min': settings.sssMin,
+    'setting-sss-max': settings.sssMax,
+    'setting-pagibig-rate': settings.pagibigRate,
+    'setting-pagibig-cap': settings.pagibigCap,
+    'setting-pagibig-min': settings.pagibigMin,
+    'setting-philhealth-rate': settings.philhealthRate,
+    'setting-philhealth-min': settings.philhealthMin,
+    'setting-philhealth-max': settings.philhealthMax,
+    'setting-vat-rate': settings.vatRate
+  };
+  Object.entries(fields).forEach(([id, value]) => {
+    const input = document.getElementById(id);
+    if (input && document.activeElement !== input) input.value = value;
+  });
+}
+
 function renderAccounting() {
   if (!currentUser) return;
   const store = syncAllData();
@@ -873,6 +1060,7 @@ function renderAccounting() {
 
 function renderCurrentView() {
   if (!currentUser) return;
+  renderSettings();
   updateSelectedMonthLabel();
   renderDashboardStats();
   renderCurrentMonthOverview();
