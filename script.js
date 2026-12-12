@@ -213,7 +213,10 @@ function bindEvents() {
   const incomeInput = document.getElementById('entry-income');
   if (incomeInput) incomeInput.addEventListener('input', renderPayrollDeductionPreview);
   const monthlyEntrySearch = document.getElementById('monthly-entry-search');
-  if (monthlyEntrySearch) monthlyEntrySearch.addEventListener('input', renderMonthlyEntries);
+  if (monthlyEntrySearch) monthlyEntrySearch.addEventListener('input', () => {
+    renderMonthlyEntries();
+    renderCategoryBreakdown();
+  });
 
   if (invoiceForm) invoiceForm.addEventListener('submit', (e) => handleAccountingSubmit(e, 'invoices', 'invoice'));
   if (salesForm) salesForm.addEventListener('submit', (e) => handleAccountingSubmit(e, 'sales', 'sale'));
@@ -372,8 +375,37 @@ function initMonthSelector() {
 
 function selectMonth(monthIndex) {
   selectedMonth = monthIndex;
+  selectedDay = Math.min(selectedDay, DAYS_IN_MONTH[selectedMonth]);
   updateSelectedMonthLabel();
   renderCurrentView();
+}
+
+function selectDay(day) {
+  selectedDay = day;
+  renderPayrollCalendar();
+}
+
+function renderPayrollCalendar() {
+  const calendar = document.getElementById('payroll-calendar');
+  if (!calendar) return;
+
+  const year = getPhilippinesToday().year;
+  const daysInMonth = new Date(year, selectedMonth + 1, 0).getDate();
+  const firstWeekday = new Date(year, selectedMonth, 1).getDay();
+  const entries = (syncAllData()?.entries || []).filter(entry => entry.month === selectedMonth);
+  const attendance = (syncAllData()?.attendance || []).filter(record => record.month === selectedMonth);
+  const cells = Array(firstWeekday).fill('<span aria-hidden="true"></span>');
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const entryCount = entries.filter(entry => Number(entry.day) === day).length;
+    const attendanceCount = attendance.filter(record => Number(record.day) === day).length;
+    const count = entryCount + attendanceCount;
+    cells.push(`<button type="button" onclick="selectDay(${day})" aria-label="${MONTHS[selectedMonth]} ${day}${count ? `, ${count} records` : ''}" aria-pressed="${selectedDay === day}" class="calendar-day min-h-12 rounded-lg border p-1 text-sm ${selectedDay === day ? 'active border-green-500' : 'border-gray-100 bg-white'}">
+      <span class="block font-semibold">${day}</span>
+      <span class="block min-h-4 text-[10px] ${count ? (selectedDay === day ? 'text-white' : 'text-green-700') : 'text-transparent'}">${count ? `${count} record${count === 1 ? '' : 's'}` : '—'}</span>
+    </button>`);
+  }
+  calendar.innerHTML = cells.join('');
 }
 
 function initDaySelector() {
@@ -463,6 +495,7 @@ function renderDashboardStats() {
 function renderCurrentMonthOverview() {
   updateSelectedMonthLabel();
   renderDashboardStats();
+  renderPayrollCalendar();
   renderCategoryBreakdown();
 }
 
@@ -473,6 +506,7 @@ function renderCategoryBreakdown() {
   const store = syncAllData();
   const entries = (store?.entries || []).filter(entry => entry.month === selectedMonth);
   const attendance = (store?.attendance || []).filter(record => record.month === selectedMonth);
+  const search = (document.getElementById('monthly-entry-search')?.value || '').trim().toLocaleLowerCase();
   const statuses = ['Present', 'Late', 'Absent', 'Leave', 'Half Day'];
   const colors = {
     Present: 'text-green-600',
@@ -497,43 +531,88 @@ function renderCategoryBreakdown() {
     else group.attendance.push(record);
   });
 
-  const employeeRecords = [...employeeGroups.values()].sort((a, b) =>
+  const allEmployees = [...employeeGroups.values()].sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
   );
-
+  const employeeRecords = allEmployees.filter(group =>
+    !search || group.name.toLocaleLowerCase().includes(search)
+  );
   const entryIncome = entries.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
   const employeeCards = employeeRecords.length
     ? employeeRecords.map(group => {
       const employeeIncome = group.entries.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
+      const employeeDeductions = group.entries.reduce((totals, entry) => {
+        const deductions = entry.deductions || computePayrollDeductions(Number(entry.income || 0));
+        ['tax', 'sss', 'pagibig', 'philhealth'].forEach(key => {
+          totals[key] += Number(deductions[key] || 0);
+        });
+        return totals;
+      }, { tax: 0, sss: 0, pagibig: 0, philhealth: 0 });
+      const totalDeductions = Object.values(employeeDeductions).reduce((sum, amount) => sum + amount, 0);
+      const takeHome = Math.max(0, employeeIncome - totalDeductions);
       const statusCards = statuses.map(status => {
         const entryCount = group.entries.filter(entry => entry.status === status).length;
         const trackerCount = group.attendance.filter(record => record.status === status).length;
-        return `<span class="text-[10px] ${colors[status]}">${status}: ${entryCount + trackerCount}</span>`;
-      }).join(' • ');
+        return `<span class="${colors[status]}">${status} <strong>${entryCount + trackerCount}</strong></span>`;
+      }).join('');
 
-      return `<div class="bg-white rounded-lg p-3">
-        <div class="flex items-center justify-between gap-2 mb-1">
-          <p class="font-semibold text-gray-800 truncate">${group.name}</p>
-          <p class="text-xs font-semibold text-green-600">${Money.format(employeeIncome)}</p>
+      return `<div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
+        <div class="flex items-start justify-between gap-3 mb-3">
+          <div class="min-w-0">
+            <p class="font-semibold text-gray-800 truncate">${group.name}</p>
+            <p class="text-xs text-gray-500">${group.entries.length} payroll ${group.entries.length === 1 ? 'entry' : 'entries'} · ${group.attendance.length} attendance ${group.attendance.length === 1 ? 'record' : 'records'}</p>
+          </div>
+          <div class="text-right shrink-0">
+            <p class="text-xs text-gray-500">Gross income</p>
+            <p class="font-bold text-green-600">${Money.format(employeeIncome)}</p>
+          </div>
         </div>
-        <p class="text-[10px] text-gray-400 mb-1">Daily Entry income</p>
-        <div class="leading-5">${statusCards}</div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-3">
+          <div class="rounded-lg bg-orange-50 border border-orange-100 p-2">
+            <p class="text-xs text-gray-600">Income tax</p>
+            <p class="font-bold text-orange-700">${Money.format(employeeDeductions.tax)}</p>
+          </div>
+          <div class="rounded-lg bg-indigo-50 border border-indigo-100 p-2">
+            <p class="text-xs text-gray-600">SSS</p>
+            <p class="font-bold text-indigo-700">${Money.format(employeeDeductions.sss)}</p>
+          </div>
+          <div class="rounded-lg bg-purple-50 border border-purple-100 p-2">
+            <p class="text-xs text-gray-600">Pag-IBIG</p>
+            <p class="font-bold text-purple-700">${Money.format(employeeDeductions.pagibig)}</p>
+          </div>
+          <div class="rounded-lg bg-cyan-50 border border-cyan-100 p-2">
+            <p class="text-xs text-gray-600">PhilHealth</p>
+            <p class="font-bold text-cyan-700">${Money.format(employeeDeductions.philhealth)}</p>
+          </div>
+          <div class="rounded-lg bg-red-50 border border-red-100 p-2">
+            <p class="text-xs text-gray-600">Total deductions</p>
+            <p class="font-bold text-red-700">${Money.format(totalDeductions)}</p>
+          </div>
+          <div class="rounded-lg bg-blue-50 border border-blue-100 p-2">
+            <p class="text-xs text-gray-600">Take-home pay</p>
+            <p class="font-bold text-blue-700">${Money.format(takeHome)}</p>
+          </div>
+        </div>
+        <div class="mt-3 border-t pt-2">
+          <p class="text-xs font-medium text-gray-500 mb-1">Attendance & status</p>
+          <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs">${statusCards}</div>
+        </div>
       </div>`;
     }).join('')
-    : '<p class="col-span-2 text-sm text-gray-500 text-center py-2">No employee records yet</p>';
+    : `<p class="sm:col-span-2 xl:col-span-3 text-sm text-gray-500 text-center py-4">${allEmployees.length ? 'No employees match your search.' : 'No employee records yet for this month.'}</p>`;
 
   container.innerHTML = `
-    <div class="col-span-2 grid grid-cols-2 gap-2">
-      <div class="bg-white rounded-lg p-2">
-        <p class="text-xs text-gray-500">Employees</p>
+    <div class="sm:col-span-2 xl:col-span-3 grid grid-cols-2 gap-2">
+      <div class="bg-white rounded-lg p-3">
+        <p class="text-xs text-gray-500">Employees${search ? ' matching search' : ''}</p>
         <p class="font-bold text-gray-800">${employeeRecords.length}</p>
       </div>
-      <div class="bg-white rounded-lg p-2">
-        <p class="text-xs text-gray-500">Entry Income</p>
+      <div class="bg-white rounded-lg p-3">
+        <p class="text-xs text-gray-500">Monthly entry income</p>
         <p class="font-bold text-green-600">${Money.format(entryIncome)}</p>
       </div>
     </div>
-    <div class="col-span-2 space-y-2">${employeeCards}</div>
+    ${employeeCards}
   `;
 }
 
