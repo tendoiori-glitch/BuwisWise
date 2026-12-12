@@ -85,6 +85,17 @@
             <button type="submit" id="register-btn" class="btn-primary w-full py-3 rounded-xl text-white font-semibold shadow-lg">Create Account</button>
           </div>
         </form>
+
+        <details class="mt-6 rounded-xl border border-green-100 bg-green-50 p-4 text-sm text-gray-700">
+          <summary class="cursor-pointer font-semibold text-gray-800">Privacy notice — Data Privacy Act of 2012 (RA 10173)</summary>
+          <div class="mt-3 space-y-2 text-xs leading-relaxed">
+            <p>This app stores account and payroll/bookkeeping records in this browser’s local storage on this device. The app uses these records to provide its tracking and calculation features. Do not enter information you do not have permission to manage, or sensitive personal information that is not needed.</p>
+            <p>Records are not designed to sync between devices. Logging out does not erase saved records; clearing this site’s browser storage may permanently delete them. Protect shared devices and keep any necessary backups secure.</p>
+            <p>Under RA 10173, data subjects may have rights to be informed, access or correct personal data, object to processing, request erasure or blocking where applicable, and raise concerns with the National Privacy Commission. For questions or requests about this app’s data handling, contact its operator.</p>
+            <p>For privacy questions or requests, contact the app operator at <a class="text-green-700 underline" href="mailto:johnpaulmagdasoc15@gmail.com">johnpaulmagdasoc15@gmail.com</a> or <a class="text-green-700 underline" href="tel:09063644324">09063644324</a>.</p>
+            <p class="text-gray-500">This is a general notice, not legal advice. The app operator should ensure the app’s actual practices meet applicable privacy requirements.</p>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -280,10 +291,11 @@
             </div>
           </div>
 
-          <div class="hidden bg-white rounded-2xl shadow-sm p-4">
+          <div class="bg-white rounded-2xl shadow-sm p-4">
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
               <div>
                 <h3 class="font-bold text-lg text-gray-800">Monthly Entries</h3>
+                <p class="text-xs text-gray-500">Deductions are based on each employee’s monthly gross and allocated across their entries. Estimated only; confirm against current payroll rules.</p>
                 <p class="text-xs text-gray-500">Records grouped by employee and sorted by day</p>
               </div>
             </div>
@@ -463,9 +475,8 @@
               </div>
               <div>
                 <h4 class="font-semibold text-gray-700 mb-1">Payroll & Tax Computations</h4>
-                <p class="text-xs text-gray-500 mb-3">Daily entry deductions are estimated using the paid-days-per-month setting. Tax uses annualized income and the configured progressive rates.</p>
+                <p class="text-xs text-gray-500 mb-3">Income tax is calculated annually from each employee’s recorded gross income for the year. Other payroll contributions are estimated per entry.</p>
                 <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  <label class="text-sm text-gray-700">Paid days per month<input id="setting-paid-days" type="number" min="1" step="1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
                   <label class="text-sm text-gray-700">Annual tax exemption (₱)<input id="setting-tax-exemption" type="number" min="0" step="1000" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
                   <label class="text-sm text-gray-700">Tax rate up to ₱400,000 (%)<input id="setting-tax-rate-1" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
                   <label class="text-sm text-gray-700">Tax rate ₱400,001–₱800,000 (%)<input id="setting-tax-rate-2" type="number" min="0" step="0.1" class="mt-1 w-full px-3 py-2 rounded-lg border"></label>
@@ -491,6 +502,16 @@
               <button type="submit" class="btn-primary px-4 py-2 rounded-lg text-white">Save Settings</button>
             </form>
           </div>
+          <details class="bg-white rounded-2xl shadow-sm p-4 mt-4">
+            <summary class="cursor-pointer font-semibold text-gray-800">Privacy notice — Data Privacy Act of 2012 (RA 10173)</summary>
+            <div class="mt-3 space-y-2 text-sm leading-relaxed text-gray-600">
+              <p>This app stores account and payroll/bookkeeping records in this browser’s local storage on this device. The app uses these records to provide its tracking and calculation features. Do not enter information you do not have permission to manage, or sensitive personal information that is not needed.</p>
+              <p>Records are not designed to sync between devices. Logging out does not erase saved records; clearing this site’s browser storage may permanently delete them. Protect shared devices and keep any necessary backups secure.</p>
+              <p>Under RA 10173, data subjects may have rights to be informed, access or correct personal data, object to processing, request erasure or blocking where applicable, and raise concerns with the National Privacy Commission. For questions or requests about this app’s data handling, contact its operator.</p>
+              <p>For privacy questions or requests, contact the app operator at <a class="text-green-700 underline" href="mailto:johnpaulmagdasoc15@gmail.com">johnpaulmagdasoc15@gmail.com</a> or <a class="text-green-700 underline" href="tel:09063644324">09063644324</a>.</p>
+              <p class="text-xs text-gray-500">This is a general notice, not legal advice. The app operator should ensure the app’s actual practices meet applicable privacy requirements.</p>
+            </div>
+          </details>
         </div>
       </main>
     </div>

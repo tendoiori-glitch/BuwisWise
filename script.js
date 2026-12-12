@@ -16,12 +16,12 @@ const DEFAULT_COMPUTATIONS = {
   paidDays: 26,
   taxExemption: 250000,
   taxRates: [20, 25, 30, 32, 35],
-  sssRate: 4.5,
-  sssMin: 4000,
+  sssRate: 5,
+  sssMin: 5000,
   sssMax: 35000,
   pagibigRate: 2,
   pagibigCap: 10000,
-  pagibigMin: 100,
+  pagibigMin: 0,
   philhealthRate: 2.5,
   philhealthMin: 10000,
   philhealthMax: 100000,
@@ -134,8 +134,9 @@ function computeSSSContribution(monthlyIncome, settings = DEFAULT_COMPUTATIONS) 
 }
 
 function computePagibigContribution(monthlyIncome, settings = DEFAULT_COMPUTATIONS) {
-  const incomeBase = Math.min(monthlyIncome, Number(settings.pagibigCap));
-  return Math.max(incomeBase * Number(settings.pagibigRate) / 100, Number(settings.pagibigMin));
+  const incomeBase = Math.min(Math.max(0, monthlyIncome), Number(settings.pagibigCap));
+  const rate = monthlyIncome <= 1500 ? 1 : Number(settings.pagibigRate);
+  return Math.max(incomeBase * rate / 100, Number(settings.pagibigMin));
 }
 
 function computePhilHealthContribution(monthlyIncome, settings = DEFAULT_COMPUTATIONS) {
@@ -146,14 +147,69 @@ function computePhilHealthContribution(monthlyIncome, settings = DEFAULT_COMPUTA
 function computePayrollDeductions(dailyIncome, settings = getComputationSettings()) {
   const grossIncome = Math.max(0, Number(dailyIncome) || 0);
   if (grossIncome === 0) return { tax: 0, sss: 0, pagibig: 0, philhealth: 0, totalDeductions: 0, net: 0 };
-  const paidDays = Math.max(1, Number(settings.paidDays) || DEFAULT_COMPUTATIONS.paidDays);
-  const monthlyIncome = grossIncome * paidDays;
-  const tax = computePhilippineTax(monthlyIncome * 12, settings) / 12 / paidDays;
-  const sss = computeSSSContribution(monthlyIncome, settings) / paidDays;
-  const pagibig = computePagibigContribution(monthlyIncome, settings) / paidDays;
-  const philhealth = computePhilHealthContribution(monthlyIncome, settings) / paidDays;
+  // Keep a fixed internal basis for daily contribution estimates; this is no longer a user setting.
+  const monthlyIncome = grossIncome * DEFAULT_COMPUTATIONS.paidDays;
+  const sss = computeSSSContribution(monthlyIncome, settings) / DEFAULT_COMPUTATIONS.paidDays;
+  const pagibig = computePagibigContribution(monthlyIncome, settings) / DEFAULT_COMPUTATIONS.paidDays;
+  const philhealth = computePhilHealthContribution(monthlyIncome, settings) / DEFAULT_COMPUTATIONS.paidDays;
+  const totalDeductions = sss + pagibig + philhealth;
+  return { tax: 0, sss, pagibig, philhealth, totalDeductions, net: Math.max(0, grossIncome - totalDeductions) };
+}
+
+function getEntryContributionShare(entry, entries = syncAllData()?.entries || [], settings = getComputationSettings()) {
+  const year = Number(entry.year) || getPhilippinesToday().year;
+  const month = Number(entry.month);
+  const employee = String(entry.employee || '').trim().toLocaleLowerCase();
+  const monthlyEntries = entries.filter(item =>
+    (Number(item.year) || year) === year && Number(item.month) === month &&
+    String(item.employee || '').trim().toLocaleLowerCase() === employee
+  );
+  const monthlyGross = monthlyEntries.reduce((sum, item) => sum + Math.max(0, Number(item.income) || 0), 0);
+  const entryGross = Math.max(0, Number(entry.income) || 0);
+  if (!monthlyGross || !entryGross) return { sss: 0, pagibig: 0, philhealth: 0 };
+
+  const share = entryGross / monthlyGross;
+  return {
+    sss: computeSSSContribution(monthlyGross, settings) * share,
+    pagibig: computePagibigContribution(monthlyGross, settings) * share,
+    philhealth: computePhilHealthContribution(monthlyGross, settings) * share
+  };
+}
+
+function getEntryTax(entry, entries = syncAllData()?.entries || []) {
+  const year = Number(entry.year) || getPhilippinesToday().year;
+  const employee = String(entry.employee || '').trim().toLocaleLowerCase();
+  const annualEntries = entries.filter(item =>
+    (Number(item.year) || year) === year && String(item.employee || '').trim().toLocaleLowerCase() === employee
+  ).sort((a, b) =>
+    (Number(a.month) || 0) - (Number(b.month) || 0) ||
+    (Number(a.day) || 0) - (Number(b.day) || 0) ||
+    String(a.createdAt || a.id || '').localeCompare(String(b.createdAt || b.id || ''))
+  );
+  const entryIndex = annualEntries.findIndex(item => item.id && item.id === entry.id);
+  const settings = getComputationSettings();
+  const taxableIncome = item => {
+    const gross = Math.max(0, Number(item.income) || 0);
+    const contributions = getEntryContributionShare(item, entries, settings);
+    return Math.max(0, gross - contributions.sss - contributions.pagibig - contributions.philhealth);
+  };
+  const taxableIncomeBeforeEntry = annualEntries
+    .slice(0, entryIndex < 0 ? annualEntries.length : entryIndex)
+    .reduce((sum, item) => sum + taxableIncome(item), 0);
+  const taxableIncomeForEntry = taxableIncome(entry);
+  if (!taxableIncomeForEntry) return 0;
+  return computePhilippineTax(taxableIncomeBeforeEntry + taxableIncomeForEntry, settings) -
+    computePhilippineTax(taxableIncomeBeforeEntry, settings);
+}
+
+function getEntryDeductions(entry, entries = syncAllData()?.entries || []) {
+  const contributions = getEntryContributionShare(entry, entries);
+  const tax = getEntryTax(entry, entries);
+  const sss = Number(contributions.sss) || 0;
+  const pagibig = Number(contributions.pagibig) || 0;
+  const philhealth = Number(contributions.philhealth) || 0;
   const totalDeductions = tax + sss + pagibig + philhealth;
-  return { tax, sss, pagibig, philhealth, totalDeductions, net: Math.max(0, grossIncome - totalDeductions) };
+  return { tax, sss, pagibig, philhealth, totalDeductions, net: Math.max(0, Number(entry.income || 0) - totalDeductions) };
 }
 
 function getVatDetails(unitPrice, quantity, vatType, settings = getComputationSettings()) {
@@ -446,18 +502,12 @@ function getMonthlyTotals(month) {
   const expense = monthEntries.reduce((s, e) => s + (e.expense || 0), 0);
   const savings = income - expense;
   const settings = getComputationSettings();
-  const hasSavedDeductions = monthEntries.some(e => e.deductions);
-  const deductionTotals = hasSavedDeductions
-    ? ['tax', 'sss', 'pagibig', 'philhealth'].reduce((totals, key) => {
-      totals[key] = monthEntries.reduce((sum, entry) => sum + Number(entry.deductions?.[key] || 0), 0);
-      return totals;
-    }, {})
-    : {
-      tax: monthEntries.length ? computePhilippineTax(Math.max(0, income * 12), settings) / 12 : 0,
-      sss: monthEntries.length ? computeSSSContribution(income, settings) : 0,
-      pagibig: monthEntries.length ? computePagibigContribution(income, settings) : 0,
-      philhealth: monthEntries.length ? computePhilHealthContribution(income, settings) : 0
-    };
+  const allEntries = store ? store.entries : [];
+  const deductionTotals = monthEntries.reduce((totals, entry) => {
+    const deductions = getEntryDeductions(entry, allEntries);
+    ['tax', 'sss', 'pagibig', 'philhealth'].forEach(key => { totals[key] += deductions[key]; });
+    return totals;
+  }, { tax: 0, sss: 0, pagibig: 0, philhealth: 0 });
   const { tax, sss, pagibig, philhealth } = deductionTotals;
   const net = Math.max(0, savings - tax - sss - pagibig - philhealth);
   return { income, expense, savings, tax, sss, pagibig, philhealth, net, monthEntries };
@@ -488,7 +538,6 @@ function renderDashboardStats() {
   const budget = store?.settings?.budget || 0;
   const budgetEl = document.getElementById('stat-budget');
   if (budgetEl) budgetEl.textContent = budget > 0 ? Money.format(budget) : 'Not set';
-  renderPayrollDeductionPreview();
   renderPayrollDeductionPreview();
 }
 
@@ -542,7 +591,7 @@ function renderCategoryBreakdown() {
     ? employeeRecords.map(group => {
       const employeeIncome = group.entries.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
       const employeeDeductions = group.entries.reduce((totals, entry) => {
-        const deductions = entry.deductions || computePayrollDeductions(Number(entry.income || 0));
+        const deductions = getEntryDeductions(entry, store?.entries || []);
         ['tax', 'sss', 'pagibig', 'philhealth'].forEach(key => {
           totals[key] += Number(deductions[key] || 0);
         });
@@ -556,15 +605,19 @@ function renderCategoryBreakdown() {
         return `<span class="${colors[status]}">${status} <strong>${entryCount + trackerCount}</strong></span>`;
       }).join('');
 
+      const encodedEmployee = encodeURIComponent(group.name).replace(/'/g, '%27');
       return `<div class="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
         <div class="flex items-start justify-between gap-3 mb-3">
           <div class="min-w-0">
             <p class="font-semibold text-gray-800 truncate">${group.name}</p>
             <p class="text-xs text-gray-500">${group.entries.length} payroll ${group.entries.length === 1 ? 'entry' : 'entries'} · ${group.attendance.length} attendance ${group.attendance.length === 1 ? 'record' : 'records'}</p>
           </div>
-          <div class="text-right shrink-0">
+          <div class="flex items-center gap-3 shrink-0">
+            <div class="text-right">
             <p class="text-xs text-gray-500">Gross income</p>
             <p class="font-bold text-green-600">${Money.format(employeeIncome)}</p>
+            </div>
+            <button type="button" onclick="deleteEmployee(decodeURIComponent('${encodedEmployee}'))" class="text-red-600 hover:text-red-800 text-xs font-semibold" aria-label="Delete all records for ${group.name}">Delete employee</button>
           </div>
         </div>
         <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-3">
@@ -614,6 +667,23 @@ function renderCategoryBreakdown() {
     </div>
     ${employeeCards}
   `;
+}
+
+function deleteEmployee(employeeName) {
+  if (!currentUser || !employeeName) return;
+  const confirmed = window.confirm(`Delete all payroll and attendance records for ${employeeName}? This cannot be undone.`);
+  if (!confirmed) return;
+
+  const normalizedName = employeeName.trim().toLocaleLowerCase();
+  const store = getUserStore(currentUser);
+  store.entries = (store.entries || []).filter(entry =>
+    String(entry.employee || '').trim().toLocaleLowerCase() !== normalizedName
+  );
+  store.attendance = (store.attendance || []).filter(record =>
+    String(record.employee || '').trim().toLocaleLowerCase() !== normalizedName
+  );
+  saveUserStore(currentUser, store);
+  renderCurrentView();
 }
 
 function handleAddAttendance(e) {
@@ -674,13 +744,22 @@ function renderPayrollDeductionPreview() {
   if (!container) return;
   const income = parseFloat(document.getElementById('entry-income')?.value || 0) || 0;
   const deductions = computePayrollDeductions(income);
+  const annualWorkdays = DEFAULT_COMPUTATIONS.paidDays * 12;
+  const estimatedAnnualIncome = income * annualWorkdays;
+  const estimatedAnnualContributions = deductions.totalDeductions * annualWorkdays;
+  const estimatedAnnualTaxableIncome = Math.max(0, estimatedAnnualIncome - estimatedAnnualContributions);
+  const annualTaxEstimate = computePhilippineTax(estimatedAnnualTaxableIncome, getComputationSettings());
+  const estimatedTaxWithholding = annualTaxEstimate / annualWorkdays;
+  const totalDeductions = deductions.totalDeductions + estimatedTaxWithholding;
+  const estimatedTakeHome = Math.max(0, income - totalDeductions);
   const rows = [
-    ['Income tax', deductions.tax],
+    ['Estimated annual income tax', annualTaxEstimate],
+    ['Estimated tax withholding / workday', estimatedTaxWithholding],
     ['SSS', deductions.sss],
     ['Pag-IBIG', deductions.pagibig],
     ['PhilHealth', deductions.philhealth],
-    ['Total deductions', deductions.totalDeductions],
-    ['Estimated take-home', deductions.net]
+    ['Total estimated deductions', totalDeductions],
+    ['Estimated take-home', estimatedTakeHome]
   ];
   container.innerHTML = rows.map(([label, amount]) => `<div class="bg-gray-50 rounded-lg p-2"><p class="text-xs text-gray-500">${label}</p><p class="text-sm font-semibold text-gray-800">${Money.format(amount)}</p></div>`).join('');
 }
@@ -701,6 +780,7 @@ function handleAddEntry(e) {
   const store = getUserStore(currentUser);
   store.entries.push({
     id: uid(),
+    year: getPhilippinesToday().year,
     month: selectedMonth,
     day,
     employee,
@@ -733,8 +813,8 @@ function renderMonthlyEntries() {
   const summary = document.getElementById('monthly-entry-summary');
   if (summary) {
     const gross = entries.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
-    const deductions = entries.reduce((sum, entry) => sum + Number(entry.deductions?.totalDeductions || 0), 0);
-    const takeHome = entries.reduce((sum, entry) => sum + Number(entry.deductions?.net ?? entry.income ?? 0), 0);
+    const deductions = entries.reduce((sum, entry) => sum + getEntryDeductions(entry, store?.entries || []).totalDeductions, 0);
+    const takeHome = entries.reduce((sum, entry) => sum + getEntryDeductions(entry, store?.entries || []).net, 0);
     const employees = new Set(entries.map(entry => String(entry.employee || '').trim().toLocaleLowerCase()).filter(Boolean)).size;
     summary.innerHTML = [
       ['Records', entries.length, 'text-gray-800'],
@@ -756,8 +836,8 @@ function renderMonthlyEntries() {
     ? employeeGroups.map(([employee, records]) => {
       records.sort((a, b) => (a.day || 0) - (b.day || 0));
       const gross = records.reduce((sum, entry) => sum + Number(entry.income || 0), 0);
-      const deductions = records.reduce((sum, entry) => sum + Number(entry.deductions?.totalDeductions || 0), 0);
-      const takeHome = records.reduce((sum, entry) => sum + Number(entry.deductions?.net ?? entry.income ?? 0), 0);
+      const deductions = records.reduce((sum, entry) => sum + getEntryDeductions(entry, store?.entries || []).totalDeductions, 0);
+      const takeHome = records.reduce((sum, entry) => sum + getEntryDeductions(entry, store?.entries || []).net, 0);
       return `
         <tr class="bg-green-50 border-b-2 border-green-100">
           <td colspan="8" class="px-4 py-3">
@@ -773,8 +853,8 @@ function renderMonthlyEntries() {
             <td class="px-4 py-2 font-medium">${entry.employee || '-'}</td>
             <td class="px-4 py-2 font-semibold ${entry.status === 'Present' ? 'text-green-600' : entry.status === 'Late' ? 'text-amber-600' : entry.status === 'Absent' ? 'text-red-600' : entry.status === 'Leave' ? 'text-blue-600' : 'text-purple-600'}">${entry.status || '-'}</td>
             <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(entry.income || 0)}</td>
-            <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(entry.deductions?.totalDeductions || 0)}<div class="text-xs text-gray-500">Tax ${Money.format(entry.deductions?.tax || 0)} · SSS ${Money.format(entry.deductions?.sss || 0)} · Pag-IBIG ${Money.format(entry.deductions?.pagibig || 0)} · PhilHealth ${Money.format(entry.deductions?.philhealth || 0)}</div></td>
-            <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(entry.deductions?.net ?? entry.income ?? 0)}</td>
+            <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(getEntryDeductions(entry, store?.entries || []).totalDeductions)}<div class="text-xs text-gray-500">Tax ${Money.format(getEntryDeductions(entry, store?.entries || []).tax)} · SSS ${Money.format(getEntryDeductions(entry, store?.entries || []).sss)} · Pag-IBIG ${Money.format(getEntryDeductions(entry, store?.entries || []).pagibig)} · PhilHealth ${Money.format(getEntryDeductions(entry, store?.entries || []).philhealth)}</div></td>
+            <td class="px-4 py-2 text-right whitespace-nowrap">${Money.format(getEntryDeductions(entry, store?.entries || []).net)}</td>
             <td class="px-4 py-2">${entry.note || '-'}</td>
             <td class="px-4 py-2 text-right"><button type="button" onclick="deleteEntry('${entry.id}')" class="text-red-500 text-xs font-medium">Delete</button></td>
           </tr>
@@ -787,7 +867,11 @@ function renderMonthlyEntries() {
 function deleteEntry(id) {
   if (!currentUser) return;
   const store = getUserStore(currentUser);
-  store.entries = (store.entries || []).filter(e => e.id !== id);
+  const entry = (store.entries || []).find(item => item.id === id);
+  if (!entry) return;
+  const employeeName = entry.employee || 'this employee';
+  if (!window.confirm(`Delete this payroll entry for ${employeeName}? This cannot be undone.`)) return;
+  store.entries = (store.entries || []).filter(item => item.id !== id);
   saveUserStore(currentUser, store);
   renderCurrentView();
 }
@@ -802,7 +886,6 @@ function handleSaveSettings(e) {
     return Number.isFinite(value) && value >= 0 ? value : fallback;
   };
   store.settings.budget = readSetting('setting-budget', 0);
-  store.settings.paidDays = Math.max(1, readSetting('setting-paid-days', DEFAULT_COMPUTATIONS.paidDays));
   store.settings.taxExemption = readSetting('setting-tax-exemption', DEFAULT_COMPUTATIONS.taxExemption);
   store.settings.taxRates = [1, 2, 3, 4, 5].map(i => readSetting(`setting-tax-rate-${i}`, DEFAULT_COMPUTATIONS.taxRates[i - 1]));
   store.settings.sssRate = readSetting('setting-sss-rate', DEFAULT_COMPUTATIONS.sssRate);
@@ -1035,7 +1118,6 @@ function renderSettings() {
   const settings = getComputationSettings();
   const fields = {
     'setting-budget': settings.budget,
-    'setting-paid-days': settings.paidDays,
     'setting-tax-exemption': settings.taxExemption,
     'setting-tax-rate-1': settings.taxRates[0],
     'setting-tax-rate-2': settings.taxRates[1],
@@ -1064,7 +1146,6 @@ function renderSettings() {
   const settings = getComputationSettings();
   const fields = {
     'setting-budget': settings.budget,
-    'setting-paid-days': settings.paidDays,
     'setting-tax-exemption': settings.taxExemption,
     'setting-tax-rate-1': settings.taxRates[0],
     'setting-tax-rate-2': settings.taxRates[1],
